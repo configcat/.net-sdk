@@ -10,7 +10,7 @@ namespace System;
 internal static class NumberExtensions
 {
     /// <summary>
-    /// Converts the <see cref="double"/> to the canonical, platform-invariant string representation specified for
+    /// Converts the <see cref="double"/> value to the canonical, platform-invariant string representation specified for
     /// automatic conversions in feature flag evaluation (namely, the format defined by JavaScript's <c>Number.prototype.toString()</c>).
     /// </summary>
     public static string ToCanonicalString(this double value)
@@ -37,6 +37,7 @@ internal static class NumberExtensions
         // .NET Core 3.0+ implements the "R" format specifier with the shortest digit sequence that round-trips,
         // which is exactly the digit sequence produced by JavaScript's Number.prototype.toString. However, the
         // formatting rules and thresholds for scientific notation differ, so reformatting may be necessary.
+        // See also: https://devblogs.microsoft.com/dotnet/floating-point-parsing-and-formatting-improvements-in-net-core-3-0
 
         if (value.TryFormat(buffer, out var charsWritten, "R", CultureInfo.InvariantCulture))
         {
@@ -44,6 +45,7 @@ internal static class NumberExtensions
         }
         else
         {
+            // Execution should never get here, just in case there's a regression.
             Debug.Fail("The implementation of the \"R\" format specifier has apparently changed.");
             buffer = value.ToString("R", CultureInfo.InvariantCulture).ToCharArray();
         }
@@ -55,44 +57,19 @@ internal static class NumberExtensions
 #else
         // On older frameworks, there's no built-in way to reliably produce the shortest round-trip digit sequence.
         // As a workaround, the portable "E" format can be used to determine it.
-        // For normal values, it's enough to start at "E14" (15 significant digits), but subnormal values may
-        // round-trip with far fewer digits, so the search starts at "E0" for those.
 
 #if NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER
-        Span<char> format = stackalloc char[3];
-#endif
-
-        for (var precision = Math.Abs(value) >= 2.2250738585072014e-308 ? 14 : 0; ; precision++)
-        {
-#if NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER
-            format[0] = 'E';
-            var success = precision.TryFormat(format.Slice(1), out var charsWritten, provider: CultureInfo.InvariantCulture);
-            Debug.Assert(success);
-            success = value.TryFormat(buffer, out charsWritten, format.Slice(0, charsWritten + 1), CultureInfo.InvariantCulture);
-            Debug.Assert(success);
-            var s = buffer.Slice(0, charsWritten);
+        var precision = value.FindRoundtripPrecision(ref buffer, format: "E");
 #else
-            var s = value.ToString("E" + precision.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
+        var precision = value.FindRoundtripPrecision(out var s, format: "E");
+        s.AsSpan().CopyTo(buffer);
+        buffer = buffer.Slice(0, s.Length);
 #endif
 
-            const NumberStyles floatNumberStyles = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent;
-            // TryParse is necessary because .NET Framework throws OverflowException when the rounded digits exceed the range.
-            if (precision == 16 || (double.TryParse(s, floatNumberStyles, CultureInfo.InvariantCulture, out var parsed) && parsed == value))
-            {
-                var exponentIndex = s.LastIndexOf('E');
-                Debug.Assert(exponentIndex >= 0);
-
-#if NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER
-                buffer = s;
-#else
-                s.AsSpan().CopyTo(buffer);
-                buffer = buffer.Slice(0, s.Length);
-#endif
-
-                return Reformat(buffer, exponentIndex, originalValue: precision >= 15 ? value : double.NaN);
-            }
-        }
-#endif
+        var exponentIndex = buffer.LastIndexOf('E');
+        Debug.Assert(exponentIndex >= 0);
+        return Reformat(buffer, exponentIndex, originalValue: precision > 15 ? value : double.NaN);
+#endif // NETCOREAPP3_0_OR_GREATER
 
         // Compacts the significant digits of the round-trip string (e.g. "-1.2345E+25") in place, dropping the
         // sign, the decimal point and the exponent, then reformats the digits using JS notation.
@@ -119,7 +96,7 @@ internal static class NumberExtensions
             var digits = buffer.Slice(leadingZeros);
             digits = digits.Slice(0, digits.TrimEnd('0').Length);
 
-#if !NETCOREAPP
+#if !NETCOREAPP3_0_OR_GREATER
             // Exact ties are rounded away from zero by some platforms (e.g. .NET Framework), but JS picks the even digit.
             if (!double.IsNaN(originalValue) && (digits[digits.Length - 1] & 1) != 0
                 && IsMidpoint(Math.Abs(originalValue), digits, digits.Length - 1 - exponent))
@@ -226,6 +203,105 @@ internal static class NumberExtensions
             return buffer.Slice(0, index).ToString();
         }
     }
+
+#if !NETCOREAPP3_0_OR_GREATER
+
+#if !(NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER)
+    private static int FindRoundtripPrecision(this double value, out string s, string format = "G")
+    {
+#else
+    private static int FindRoundtripPrecision(this double value, ref Span<char> s, string format = "G")
+    {
+        Debug.Assert(s.Length >= 24);
+        Span<char> formatBuffer = stackalloc char[3];
+#endif
+
+        Debug.Assert(format is "G" or "E");
+        var precisionOffset = format[0] == 'G' ? 0 : -1;
+
+        // For normal values, it's enough to start at 15 significant digits, but subnormal values may
+        // round-trip with far fewer digits, so the search starts at 1 significant digit for those.
+
+        for (var precision = Math.Abs(value) >= 2.2250738585072014e-308 ? 15 : 1; ; precision++)
+        {
+#if NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+            formatBuffer[0] = format[0];
+            var success = (precision + precisionOffset).TryFormat(formatBuffer.Slice(1), out var charsWritten, provider: CultureInfo.InvariantCulture);
+            Debug.Assert(success);
+            success = value.TryFormat(s, out charsWritten, formatBuffer.Slice(0, charsWritten + 1), CultureInfo.InvariantCulture);
+            Debug.Assert(success);
+            s = s.Slice(0, charsWritten);
+#else
+            s = value.ToString(format + (precision + precisionOffset).ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
+#endif
+
+            const NumberStyles floatNumberStyles = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent;
+            // TryParse is necessary because .NET Framework throws OverflowException when the rounded digits exceed the range.
+            if (precision == 17 || (double.TryParse(s, floatNumberStyles, CultureInfo.InvariantCulture, out var parsed) && parsed == value))
+            {
+                return precision;
+            }
+        }
+    }
+
+    public static string ToShortestRoundtripString(this double value)
+    {
+        if (value == 0)
+        {
+            return BitConverter.DoubleToInt64Bits(value) >= 0 ? "0" : "-0";
+        }
+
+#if NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+        // Worst case for "G17" format: the same as for "E16" (see ToCanonicalString).
+        Span<char> s = stackalloc char[24];
+        value.FindRoundtripPrecision(ref s);
+#else
+        value.FindRoundtripPrecision(out var s);
+#endif
+
+        return s.ToString();
+    }
+
+    public static string ToShortestRoundtripString(this float value)
+    {
+        if (value == 0)
+        {
+            return BitConverter.DoubleToInt64Bits(value) >= 0 ? "0" : "-0";
+        }
+
+#if NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+        // Worst case for "G9" format:
+        // 1 (sign) + 1 (integer part) + 1 (decimal point) + 8 (fractional part) + 1 ('E') + 1 (exponent sign) + 2 (exponent digits) = 15
+        Span<char> s = stackalloc char[15];
+        Span<char> format = stackalloc char[3];
+#endif
+
+        // For normal values, it's enough to start at 6 significant digits, but subnormal values may
+        // round-trip with far fewer digits, so the search starts at 1 significant digit for those.
+
+        for (var precision = Math.Abs(value) >= 1.401298464324817e-45f ? 6 : 1; ; precision++)
+        {
+#if NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+            format[0] = 'G';
+            var success = precision.TryFormat(format.Slice(1), out var charsWritten, provider: CultureInfo.InvariantCulture);
+            Debug.Assert(success);
+            success = value.TryFormat(s, out charsWritten, format.Slice(0, charsWritten + 1), CultureInfo.InvariantCulture);
+            Debug.Assert(success);
+            s = s.Slice(0, charsWritten);
+#else
+            var s = value.ToString("G" + precision.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
+#endif
+
+            const NumberStyles floatNumberStyles = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent;
+            // TryParse is necessary because .NET Framework throws OverflowException when the rounded digits exceed the range.
+            if (precision == 9 || (float.TryParse(s, floatNumberStyles, CultureInfo.InvariantCulture, out var parsed) && parsed == value))
+            {
+                return s.ToString();
+            }
+        }
+    }
+
+#endif // !NETCOREAPP3_0_OR_GREATER
 
     /// <summary>
     /// The number of digits in a non-negative number.

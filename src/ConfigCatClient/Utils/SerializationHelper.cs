@@ -10,6 +10,11 @@ using System.Text.RegularExpressions;
 using ConfigCat.Client.Models;
 using ConfigCat.Client.Override;
 
+#if !NETCOREAPP3_0_OR_GREATER
+using System.Buffers;
+using System.Text;
+#endif
+
 namespace ConfigCat.Client.Utils;
 
 [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
@@ -107,7 +112,8 @@ internal static partial class SerializationHelper
             return null;
         }
 
-        switch (Type.GetTypeCode(value.GetType()))
+        var typeCode = Type.GetTypeCode(value.GetType());
+        switch (typeCode)
         {
             case TypeCode.Boolean: return JsonValue.Create((bool)value);
             case TypeCode.Char: return JsonValue.Create((char)value);
@@ -119,14 +125,28 @@ internal static partial class SerializationHelper
             case TypeCode.UInt32: return JsonValue.Create((uint)value);
             case TypeCode.Int64: return JsonValue.Create((long)value);
             case TypeCode.UInt64: return JsonValue.Create((ulong)value);
-#if NETCOREAPP
+#if NETCOREAPP3_0_OR_GREATER
             case TypeCode.Single: return JsonValue.Create((float)value);
             case TypeCode.Double: return JsonValue.Create((double)value);
 #else
-            // On .NET Framework, System.Text.Json serializes float and double values incorrectly.
-            // E.g. 3.14 -> 3.1400000000000001. We can workaround this by casting such values to decimal.
-            case TypeCode.Single: return JsonValue.Create((decimal)(float)value);
-            case TypeCode.Double: return JsonValue.Create((decimal)(double)value);
+            // On older frameworks, System.Text.Json doesn't serialize float and double values using the shortest
+            // round-trip format. E.g. 3.14 -> 3.1400000000000001. We need to manually work around this.
+            case TypeCode.Single:
+            case TypeCode.Double:
+                var s = typeCode == TypeCode.Double
+                    ? ((double)value).ToShortestRoundtripString()
+                    : ((float)value).ToShortestRoundtripString();
+
+                var byteCount = Encoding.UTF8.GetByteCount(s);
+                var bytes = ArrayPool<byte>.Shared.Rent(byteCount);
+                try
+                {
+                    Encoding.UTF8.GetBytes(s, 0, s.Length, bytes, 0);
+                    var utf8Reader = new Utf8JsonReader(bytes.AsSpan(0, byteCount));
+                    var jsonElement = JsonElement.ParseValue(ref utf8Reader);
+                    return JsonValue.Create(jsonElement);
+                }
+                finally { ArrayPool<byte>.Shared.Return(bytes); }
 #endif
             case TypeCode.Decimal: return JsonValue.Create((decimal)value);
             case TypeCode.DateTime: return JsonValue.Create((DateTime)value);

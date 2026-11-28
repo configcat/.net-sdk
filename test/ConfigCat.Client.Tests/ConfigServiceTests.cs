@@ -860,7 +860,7 @@ public class ConfigServiceTests
         {
             actualPc = await service.GetConfigAsync();
 
-            // Allow some time for other initalization callbacks to execute.
+            // Allow some time for other initialization callbacks to execute.
             using var cts = new CancellationTokenSource();
             var clientReadyTask = Task.Run(async () => await clientReadyTcs.Task);
             var task = await Task.WhenAny(clientReadyTask, Task.Delay(maxInitWaitTime, cts.Token));
@@ -934,7 +934,7 @@ public class ConfigServiceTests
         {
             actualPc = await service.GetConfigAsync();
 
-            // Allow some time for other initalization callbacks to execute.
+            // Allow some time for other initialization callbacks to execute.
             using var cts = new CancellationTokenSource();
             var clientReadyTask = Task.Run(async () => await clientReadyTcs.Task);
             var task = await Task.WhenAny(clientReadyTask, Task.Delay(maxInitWaitTime, cts.Token));

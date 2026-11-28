@@ -68,7 +68,7 @@ internal sealed class ConfigCatInitializer : IConfigCatInitializer
 
         var throwOnInitFailure = ((ConfigCatInitMode.WaitForClientReady)this.initMode.Value).ThrowOnFailure;
 
-        logger?.LogInformation($"Waiting for {{CLIENT_COUNT}} {nameof(IConfigCatClient)} service(s) to initalize...", clients.Count);
+        logger?.LogInformation($"Waiting for {{CLIENT_COUNT}} {nameof(IConfigCatClient)} service(s) to initialize...", clients.Count);
 
         var cacheStates = await Task.WhenAll(clients.Keys.Select(client => client.WaitForReadyAsync(cancellationToken)))
             .ConfigureAwait(TaskShim.ContinueOnCapturedContext);
@@ -77,7 +77,7 @@ internal sealed class ConfigCatInitializer : IConfigCatInitializer
 
         if (logger is not null || throwOnInitFailure)
         {
-            var uninitalizedClients = clients.Keys
+            var uninitializedClients = clients.Keys
                 .Zip(cacheStates, (client, cacheState) => (client, cacheState))
                 .Where(item =>
                     item.cacheState == ClientCacheState.NoFlagData
@@ -85,7 +85,7 @@ internal sealed class ConfigCatInitializer : IConfigCatInitializer
                 .Select(item => item.client)
                 .ToArray();
 
-            if (uninitalizedClients.Length == 0)
+            if (uninitializedClients.Length == 0)
             {
                 logger?.LogInformation($"All registered {nameof(IConfigCatClient)} services are initialized and ready to evaluate feature flags.");
             }
@@ -93,7 +93,7 @@ internal sealed class ConfigCatInitializer : IConfigCatInitializer
             {
                 const string messageFormat = $"One or more {nameof(IConfigCatClient)} services failed to initialize within {nameof(AutoPoll.MaxInitWaitTime)}: {{0}}.";
 
-                var clientNames = string.Join(", ", uninitalizedClients
+                var clientNames = string.Join(", ", uninitializedClients
                     .SelectMany(client => clients[client])
                     .Select(clientName => clientName == Options.DefaultName ? "(default)" : "'" + clientName + "'"));
 

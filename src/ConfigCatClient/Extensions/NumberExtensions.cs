@@ -10,7 +10,7 @@ namespace System;
 internal static class NumberExtensions
 {
     /// <summary>
-    /// Converts the <see cref="double"/> value to the canonical, platform-invariant string representation specified for
+    /// Converts the <see cref="double"/> value to the canonical, cross-platform string representation specified for
     /// automatic conversions in feature flag evaluation (namely, the format defined by JavaScript's <c>Number.prototype.toString()</c>).
     /// </summary>
     public static string ToCanonicalString(this double value)
@@ -210,10 +210,10 @@ internal static class NumberExtensions
     private static int FindRoundtripPrecision(this double value, out string s, string format = "G")
     {
 #else
-    private static int FindRoundtripPrecision(this double value, ref Span<char> s, string format = "G")
+    private static int FindRoundtripPrecision(this double value, ref Span<char> buffer, string format = "G")
     {
-        Debug.Assert(s.Length >= 24);
-        Span<char> formatBuffer = stackalloc char[3];
+        Debug.Assert(buffer.Length >= 24);
+        Span<char> formatChars = stackalloc char[3];
 #endif
 
         Debug.Assert(format is "G" or "E");
@@ -225,12 +225,12 @@ internal static class NumberExtensions
         for (var precision = Math.Abs(value) >= 2.2250738585072014e-308 ? 15 : 1; ; precision++)
         {
 #if NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER
-            formatBuffer[0] = format[0];
-            var success = (precision + precisionOffset).TryFormat(formatBuffer.Slice(1), out var charsWritten, provider: CultureInfo.InvariantCulture);
+            formatChars[0] = format[0];
+            var success = (precision + precisionOffset).TryFormat(formatChars.Slice(1), out var charsWritten, provider: CultureInfo.InvariantCulture);
             Debug.Assert(success);
-            success = value.TryFormat(s, out charsWritten, formatBuffer.Slice(0, charsWritten + 1), CultureInfo.InvariantCulture);
+            success = value.TryFormat(buffer, out charsWritten, formatChars.Slice(0, charsWritten + 1), CultureInfo.InvariantCulture);
             Debug.Assert(success);
-            s = s.Slice(0, charsWritten);
+            var s = buffer.Slice(0, charsWritten);
 #else
             s = value.ToString(format + (precision + precisionOffset).ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
 #endif
@@ -239,6 +239,9 @@ internal static class NumberExtensions
             // TryParse is necessary because .NET Framework throws OverflowException when the rounded digits exceed the range.
             if (precision == 17 || (double.TryParse(s, floatNumberStyles, CultureInfo.InvariantCulture, out var parsed) && parsed == value))
             {
+#if NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+                buffer = s;
+#endif
                 return precision;
             }
         }
@@ -272,8 +275,8 @@ internal static class NumberExtensions
 #if NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER
         // Worst case for "G9" format:
         // 1 (sign) + 1 (integer part) + 1 (decimal point) + 8 (fractional part) + 1 ('E') + 1 (exponent sign) + 2 (exponent digits) = 15
-        Span<char> s = stackalloc char[15];
-        Span<char> format = stackalloc char[3];
+        Span<char> buffer = stackalloc char[15];
+        Span<char> formatChars = stackalloc char[3];
 #endif
 
         // For normal values, it's enough to start at 6 significant digits, but subnormal values may
@@ -282,12 +285,12 @@ internal static class NumberExtensions
         for (var precision = Math.Abs(value) >= 1.401298464324817e-45f ? 6 : 1; ; precision++)
         {
 #if NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER
-            format[0] = 'G';
-            var success = precision.TryFormat(format.Slice(1), out var charsWritten, provider: CultureInfo.InvariantCulture);
+            formatChars[0] = 'G';
+            var success = precision.TryFormat(formatChars.Slice(1), out var charsWritten, provider: CultureInfo.InvariantCulture);
             Debug.Assert(success);
-            success = value.TryFormat(s, out charsWritten, format.Slice(0, charsWritten + 1), CultureInfo.InvariantCulture);
+            success = value.TryFormat(buffer, out charsWritten, formatChars.Slice(0, charsWritten + 1), CultureInfo.InvariantCulture);
             Debug.Assert(success);
-            s = s.Slice(0, charsWritten);
+            var s = buffer.Slice(0, charsWritten);
 #else
             var s = value.ToString("G" + precision.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
 #endif

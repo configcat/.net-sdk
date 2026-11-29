@@ -93,7 +93,7 @@ public class ExtensionsTests
         Assert.AreEqual(value, parsedValue);
     }
 
-#if !NETCOREAPP3_0_OR_GREATER
+#if !NET6_0_OR_GREATER
 
     [DataTestMethod]
     // Zero values

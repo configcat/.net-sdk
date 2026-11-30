@@ -811,7 +811,7 @@ public class ServiceRegistrationTests
 
         Assert.AreEqual(1, fakeLogger.LogEvents.Count(item =>
             item.logLevel == Microsoft.Extensions.Logging.LogLevel.Information
-            && item.message.ToString() == $"Waiting for 2 {nameof(IConfigCatClient)} service(s) to initalize..."));
+            && item.message.ToString() == $"Waiting for 2 {nameof(IConfigCatClient)} service(s) to initialize..."));
 
         Assert.AreEqual(1, fakeLogger.LogEvents.Count(item =>
             item.logLevel == Microsoft.Extensions.Logging.LogLevel.Warning

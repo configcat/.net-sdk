@@ -4,7 +4,7 @@
   <PropertyGroup>
     <SignAssembly>true</SignAssembly>
     <DelaySign>false</DelaySign>
-    <AssemblyOriginatorKeyFile>..\..\src\ConfigCatClient.snk</AssemblyOriginatorKeyFile>
+    <AssemblyOriginatorKeyFile>$(MSBuildThisFileDirectory)..\src\ConfigCatClient.snk</AssemblyOriginatorKeyFile>
 
     <IsPackable>false</IsPackable>
   </PropertyGroup>

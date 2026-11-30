@@ -12,8 +12,8 @@
     <ProjectReference Include="..\..\src\ConfigCat.Extensions.Hosting\ConfigCat.Extensions.Hosting.csproj" />
     <!-- Use PackageReference instead of the ProjectReference above in your application. -->
     <!--<PackageReference Include="ConfigCat.Extensions.Hosting" Version="*" />-->
-    <PackageReference Include="Karambolo.Extensions.Logging.File" Version="4.1.0" />
-    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.2" />
+    <PackageReference Include="Karambolo.Extensions.Logging.File" Version="4.1.1" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.15" />
   </ItemGroup>
 
 </Project>

@@ -969,7 +969,7 @@ internal sealed class RolloutEvaluator : IRolloutEvaluator
         else if (attributeValue.TryConvertDateTimeToDateTimeOffset(out var dateTimeOffset))
         {
             var unixTimeSeconds = DateTimeUtils.ToUnixTimeMilliseconds(dateTimeOffset.UtcDateTime) / 1000.0;
-            return unixTimeSeconds.ToString(CultureInfo.InvariantCulture);
+            return unixTimeSeconds.ToCanonicalString();
         }
 
         return Convert.ToString(attributeValue, CultureInfo.InvariantCulture) ?? string.Empty;

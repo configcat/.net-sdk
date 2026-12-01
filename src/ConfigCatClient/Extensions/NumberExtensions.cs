@@ -29,9 +29,12 @@ internal static class NumberExtensions
             return value.ToString(CultureInfo.InvariantCulture);
         }
 
-        // Worst case for "R" / "E16" format:
-        // 1 (sign) + 1 (integer part) + 1 (decimal point) + 16 (fractional part) + 1 ('E') + 1 (exponent sign) + 3 (exponent digits) = 24
-        Span<char> buffer = stackalloc char[24];
+        // The buffer is used to format the value to a string and reformat it in place, so it needs to be big enough
+        // for both operations. Worst case:
+        // - "R" / "E16" format: 1 (sign) + 1 (integer part) + 1 (decimal point) + 16 (fractional part) + 1 ('e') + 1 (exponent sign) + 3 (exponent digits) = 24
+        // -  result:  1 (sign) + 1 (integer part) + 1 (decimal point) + 5 (leading zeros) + 17 (significant digits) = 25
+        Span<char> buffer = stackalloc char[25];
+        var formatBuffer = buffer.Slice(0, 24);
 
 #if NETCOREAPP3_0_OR_GREATER
         // .NET Core 3.0+ implements the "R" format specifier with the shortest digit sequence that round-trips,
@@ -39,70 +42,65 @@ internal static class NumberExtensions
         // formatting rules and thresholds for scientific notation differ, so reformatting may be necessary.
         // See also: https://devblogs.microsoft.com/dotnet/floating-point-parsing-and-formatting-improvements-in-net-core-3-0
 
-        if (value.TryFormat(buffer, out var charsWritten, "R", CultureInfo.InvariantCulture))
-        {
-            buffer = buffer.Slice(0, charsWritten);
-        }
-        else
+        if (!value.TryFormat(formatBuffer, out var length, "r", CultureInfo.InvariantCulture))
         {
             // Execution should never get here, just in case there's a regression.
             Debug.Fail("The implementation of the \"R\" format specifier has apparently changed.");
-            buffer = value.ToString("R", CultureInfo.InvariantCulture).ToCharArray();
+            value.TryFormat(formatBuffer, out length, "e16", CultureInfo.InvariantCulture);
         }
 
         // Within the range where "R" produces fixed notation, JS does too, and there the two outputs are identical.
         // Only the scientific-notation output needs to be reformatted.
-        var exponentIndex = buffer.LastIndexOf('E');
-        return exponentIndex < 0 ? buffer.ToString() : Reformat(buffer, exponentIndex);
+        formatBuffer = formatBuffer.Slice(0, length);
+        var exponentIndex = formatBuffer.LastIndexOf('e');
+        return exponentIndex < 0 ? formatBuffer.ToString() : Reformat(buffer, length, exponentIndex);
 #else
         // On older frameworks, there's no built-in way to reliably produce the shortest round-trip digit sequence.
         // As a workaround, the portable "E" format can be used to determine it.
 
 #if NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER
-        var precision = value.FindRoundtripPrecision(ref buffer, format: "E");
+        var precision = value.FindRoundtripPrecision(formatBuffer, out var length, format: "e");
 #else
-        var precision = value.FindRoundtripPrecision(out var s, format: "E");
-        s.AsSpan().CopyTo(buffer);
-        buffer = buffer.Slice(0, s.Length);
+        var precision = value.FindRoundtripPrecision(out var s, format: "e");
+        s.AsSpan().CopyTo(formatBuffer);
+        var length = s.Length;
 #endif
 
-        var exponentIndex = buffer.LastIndexOf('E');
+        var exponentIndex = formatBuffer.Slice(0, length).LastIndexOf('e');
         Debug.Assert(exponentIndex >= 0);
-        return Reformat(buffer, exponentIndex, originalValue: precision > 15 ? value : double.NaN);
+        return Reformat(buffer, length, exponentIndex, originalValue: precision > 15 ? value : double.NaN);
 #endif // NETCOREAPP3_0_OR_GREATER
 
         // Compacts the significant digits of the round-trip string (e.g. "-1.2345E+25") in place, dropping the
         // sign, the decimal point and the exponent, then reformats the digits using JS notation.
-        static string Reformat(Span<char> buffer, int exponentIndex, double originalValue = double.NaN)
+        static string Reformat(Span<char> buffer, int length, int exponentIndex, double originalValue = double.NaN)
         {
-            var exponent = int.Parse(buffer.Slice(exponentIndex + 1).ToParsable(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+            var index = exponentIndex + 1;
+            var exponent = int.Parse(buffer.Slice(index, length - index).ToParsable(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
 
             var isNegative = buffer[0] == '-';
-            buffer = isNegative ? buffer.Slice(1, exponentIndex - 1) : buffer.Slice(0, exponentIndex);
+            var digitsStart = (isNegative || buffer[0] == '+') ? 1 : 0;
 
-            var index = buffer.IndexOf('.');
-            if (index >= 0)
-            {
-                buffer.Slice(index + 1).CopyTo(buffer.Slice(index));
-                buffer = buffer.Slice(0, buffer.Length - 1);
-            }
-
-            if (buffer.Length > 17)
-            {
-                buffer = buffer.Slice(0, 17);
-            }
-
-            var leadingZeros = buffer.Length - buffer.TrimStart('0').Length;
-            var digits = buffer.Slice(leadingZeros);
-            digits = digits.Slice(0, digits.TrimEnd('0').Length);
+            index = digitsStart + 1;
+            var hasDecimalPoint = (uint)index < (uint)buffer.Length && buffer[index] == '.';
+            var numDigits = (hasDecimalPoint ? exponentIndex - 1 : exponentIndex) - digitsStart;
 
 #if !NETCOREAPP3_0_OR_GREATER
-            // Exact ties are rounded away from zero by some platforms (e.g. .NET Framework), but JS picks the even digit.
-            if (!double.IsNaN(originalValue) && (digits[digits.Length - 1] & 1) != 0
-                && IsMidpoint(Math.Abs(originalValue), digits, digits.Length - 1 - exponent))
+            // Beyond 15 significant digits, the last digit may need adjustment: older frameworks round half away from zero,
+            // whereas JS rounds half to even.
+            if (!double.IsNaN(originalValue) && (buffer[exponentIndex - 1] & 1) != 0
+                && IsMidpoint(Math.Abs(originalValue), buffer.Slice(digitsStart, exponentIndex - digitsStart), numDigits - 1 - exponent))
             {
-                digits[digits.Length - 1]--;
-                digits = digits.Slice(0, digits.TrimEnd('0').Length);
+                ref var lastDigit = ref buffer[exponentIndex - 1];
+                lastDigit--;
+
+                // The lower neighbor may be closer than the upper one (e.g. for powers of two), in which case the adjusted digits may not round-trip.
+                const NumberStyles floatNumberStyles = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent;
+                if (!double.TryParse(buffer.Slice(0, length).ToParsable(), floatNumberStyles, CultureInfo.InvariantCulture, out var parsed)
+                    || parsed != originalValue)
+                {
+                    lastDigit++;
+                }
             }
 
             // Checks whether the absolute value is exactly halfway between the decimal number represented by digits (scaled by 10^-scale) and its predecessor.
@@ -111,7 +109,7 @@ internal static class NumberExtensions
                 long n = 0;
                 foreach (var ch in digits)
                 {
-                    n = n * 10 + (ch - '0');
+                    if (ch != '.') n = n * 10 + (ch - '0');
                 }
                 n = 2 * n - 1;
 
@@ -132,75 +130,66 @@ internal static class NumberExtensions
             }
 #endif
 
-            return BuildString(isNegative, digits, exponent - leadingZeros);
-        }
+            var trailingZeros = exponentIndex - buffer.Slice(0, exponentIndex).TrimEnd('0').Length;
+            numDigits -= trailingZeros;
 
-        // Formats the components to the canonical string representation: fixed-point when 1e-6 <= |x| < 1e21,
-        // scientific notation (without zero-padding in the exponent) otherwise.
-        static string BuildString(bool isNegative, ReadOnlySpan<char> digits, int exponent)
-        {
-            // Worst case: 1 (sign) + 1 (integer part) + 1 (decimal point) + 5 (leading zeros) + 17 (significant digits) = 25
-            Span<char> buffer = stackalloc char[25];
-
-            var index = 0;
-            if (isNegative)
+            if (exponent is < -6 or >= 21)
             {
-                buffer[index++] = '-';
-            }
+                // Keep scientific notation but strip potential leading zeros from the exponent.
 
-            if (exponent is not (>= -6 and < 21))
-            {
-                buffer[index++] = digits[0];
-                digits = digits.Slice(1);
-                if (!digits.IsEmpty)
+                var exponentDigitsStart = exponentIndex + (buffer[exponentIndex + 1] is '+' or '-' ? 2 : 1);
+                var exponentDigits = buffer.Slice(exponentDigitsStart, length - 1 - exponentDigitsStart);
+                var numDigitsToRemove = exponentDigits.Length - exponentDigits.TrimStart('0').Length;
+                if (numDigitsToRemove > 0)
                 {
-                    buffer[index++] = '.';
-                    digits.CopyTo(buffer.Slice(index));
-                    index += digits.Length;
+                    index = exponentDigitsStart + numDigitsToRemove;
+                    buffer.Slice(index, length - index).CopyTo(buffer.Slice(exponentDigitsStart));
+                    length -= numDigitsToRemove;
                 }
-                buffer[index++] = 'e';
-                if (exponent > 0)
+
+                if (trailingZeros > 0)
                 {
-                    buffer[index++] = '+';
+                    numDigitsToRemove = buffer[exponentIndex - trailingZeros - 1] == '.' ? trailingZeros + 1 : trailingZeros;
+                    buffer.Slice(exponentIndex, length - exponentIndex).CopyTo(buffer.Slice(exponentIndex - numDigitsToRemove));
+                    length -= numDigitsToRemove;
                 }
-#if NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER
-                var success = exponent.TryFormat(buffer.Slice(index), out var charsWritten, provider: CultureInfo.InvariantCulture);
-                Debug.Assert(success);
-                index += charsWritten;
-#else
-                var s = exponent.ToString(CultureInfo.InvariantCulture);
-                s.AsSpan().CopyTo(buffer.Slice(index));
-                index += s.Length;
-#endif
-            }
-            else if (exponent < 0)
-            {
-                buffer[index++] = '0';
-                buffer[index++] = '.';
-                buffer.Slice(index, -exponent - 1).Fill('0');
-                index += -exponent - 1;
-                digits.CopyTo(buffer.Slice(index));
-                index += digits.Length;
             }
             else
             {
-                var integerLength = Math.Min(digits.Length, exponent + 1);
-                digits.Slice(0, integerLength).CopyTo(buffer.Slice(index));
-                index += integerLength;
-                if (digits.Length > integerLength)
+                // Reformat scientific notation to fixed-point.
+
+                // Remove decimal point (if any).
+                if (hasDecimalPoint)
                 {
-                    buffer[index++] = '.';
-                    digits.Slice(integerLength).CopyTo(buffer.Slice(index));
-                    index += digits.Length - integerLength;
+                    index = digitsStart + 2;
+                    buffer.Slice(index, length - index).CopyTo(buffer.Slice(digitsStart + 1));
+                }
+
+                // Build the result.
+                var scale = exponent + 1;
+                if (numDigits <= scale)
+                {
+                    buffer.Slice(digitsStart + numDigits, scale - numDigits).Fill('0');
+                    length = digitsStart + scale;
+                }
+                else if (scale <= 0)
+                {
+                    buffer.Slice(digitsStart, numDigits).CopyTo(buffer.Slice(digitsStart + 2 - scale));
+                    buffer[digitsStart] = '0';
+                    buffer[digitsStart + 1] = '.';
+                    buffer.Slice(digitsStart + 2, -scale).Fill('0');
+                    length = digitsStart + numDigits + 2 - scale;
                 }
                 else
                 {
-                    buffer.Slice(index, exponent + 1 - integerLength).Fill('0');
-                    index += exponent + 1 - integerLength;
+                    index = digitsStart + scale;
+                    buffer.Slice(index, numDigits - scale).CopyTo(buffer.Slice(index + 1));
+                    buffer[index] = '.';
+                    length = digitsStart + numDigits + 1;
                 }
             }
 
-            return buffer.Slice(0, index).ToString();
+            return buffer.Slice(0, length).ToString();
         }
     }
 
@@ -210,13 +199,13 @@ internal static class NumberExtensions
     private static int FindRoundtripPrecision(this double value, out string s, string format = "G")
     {
 #else
-    private static int FindRoundtripPrecision(this double value, ref Span<char> buffer, string format = "G")
+    private static int FindRoundtripPrecision(this double value, Span<char> buffer, out int length, string format = "G")
     {
         Debug.Assert(buffer.Length >= 24);
         Span<char> formatChars = stackalloc char[3];
 #endif
 
-        Debug.Assert(format is "G" or "E");
+        Debug.Assert(format is "G" or "e");
         var precisionOffset = format[0] == 'G' ? 0 : -1;
 
         // For normal values, it's enough to start at 15 significant digits, but subnormal values may
@@ -228,9 +217,9 @@ internal static class NumberExtensions
             formatChars[0] = format[0];
             var success = (precision + precisionOffset).TryFormat(formatChars.Slice(1), out var charsWritten, provider: CultureInfo.InvariantCulture);
             Debug.Assert(success);
-            success = value.TryFormat(buffer, out charsWritten, formatChars.Slice(0, charsWritten + 1), CultureInfo.InvariantCulture);
+            success = value.TryFormat(buffer, out length, formatChars.Slice(0, charsWritten + 1), CultureInfo.InvariantCulture);
             Debug.Assert(success);
-            var s = buffer.Slice(0, charsWritten);
+            var s = buffer.Slice(0, length);
 #else
             s = value.ToString(format + (precision + precisionOffset).ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
 #endif
@@ -239,9 +228,6 @@ internal static class NumberExtensions
             // TryParse is necessary because .NET Framework throws OverflowException when the rounded digits exceed the range.
             if (precision == 17 || (double.TryParse(s, floatNumberStyles, CultureInfo.InvariantCulture, out var parsed) && parsed == value))
             {
-#if NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER
-                buffer = s;
-#endif
                 return precision;
             }
         }
@@ -257,7 +243,7 @@ internal static class NumberExtensions
 #if NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER
         // Worst case for "G17" format: the same as for "E16" (see ToCanonicalString).
         Span<char> s = stackalloc char[24];
-        value.FindRoundtripPrecision(ref s);
+        value.FindRoundtripPrecision(s, out _);
 #else
         value.FindRoundtripPrecision(out var s);
 #endif

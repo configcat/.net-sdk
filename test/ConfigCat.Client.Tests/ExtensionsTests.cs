@@ -73,6 +73,8 @@ public class ExtensionsTests
 #else
     [DataRow(2.9802322387695312e-8, "2.9802322387695312e-8")]
 #endif
+    [DataRow(5.960464477539063e-8, "5.960464477539063e-8")] // 2^-24, rounding fix edge case
+    [DataRow(5.684341886080802e-14, "5.684341886080802e-14")] // 2^-44, rounding fix edge case
     // Special values
     [DataRow(double.NaN, "NaN")]
     [DataRow(double.PositiveInfinity, "Infinity")]
